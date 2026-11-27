@@ -51,6 +51,7 @@ def encode_animation(clip):
         "timestamps": list(clip["timestamps"]),
         "bone_order": bone_order,
         "root_motion_bone": clip["root_motion"]["bone"],
+        "root_motion_removed_from_pose": bool(clip["root_motion"].get("removed_from_pose", False)),
         "object_reference": clip["object_reference"],
         "object_transforms": clip["object_transforms"],
     }

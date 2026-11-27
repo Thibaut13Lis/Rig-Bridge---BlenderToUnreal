@@ -10,7 +10,7 @@ import tempfile
 import traceback
 
 import bpy
-from mathutils import Euler, Matrix, Vector
+from mathutils import Euler, Matrix, Quaternion, Vector
 
 ADDON_PATH = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if ADDON_PATH not in sys.path:
@@ -89,8 +89,9 @@ def build_sample_rig():
 
     limit = armature.pose.bones["spine"].constraints.new("LIMIT_ROTATION")
     limit.use_limit_x = True
-    limit.min_x = math.radians(-20)
-    limit.max_x = math.radians(20)
+    limit.owner_space = "LOCAL"
+    limit.min_x = math.radians(-10)
+    limit.max_x = math.radians(10)
 
     armature.pose.bones["root"].rotation_mode = "QUATERNION"
     armature.pose.bones["hips"].rotation_mode = "QUATERNION"
@@ -299,6 +300,21 @@ def main():
         log(f"reconstruction: {reconstruction}")
         assert reconstruction["max_translation_error"] < 0.001, reconstruction
         assert reconstruction["max_rotation_error_radians"] < 1e-4, reconstruction
+
+        # The spine is keyed at 15 and -10 degrees but clamped by a 10-degree
+        # LOCAL limit, so the baked track must show motion, and only within the
+        # limit.  Without this the export could silently ship a static bone.
+        # The rotation lands on whatever axis the bone's rest basis gives it, so
+        # measure the total angle rather than an Euler component.
+        spine_track = next(track for track in clip["tracks"] if track["name"] == "spine")
+        base = Quaternion(spine_track["rotations"][0])
+        spine_angles = []
+        for rotation in spine_track["rotations"]:
+            relative = base.rotation_difference(Quaternion(rotation))
+            spine_angles.append(math.degrees(relative.angle))
+        log(f"spine baked angles: {[round(a, 2) for a in spine_angles]}")
+        assert max(spine_angles) > 5.0, spine_angles
+        assert max(spine_angles) < 10.5, spine_angles
         log("ALL ASSERTIONS PASSED")
     except Exception:
         traceback.print_exc()

@@ -109,12 +109,47 @@ def action_uses_object_transform(curves):
     return any(not curve.data_path.startswith('pose.bones[') for curve in curves)
 
 
+def action_armature(action, slot, armatures):
+    """Rig that currently binds this action+slot pair, if any.
+
+    A single action can be shared by several rigs; in Blender 5.x each rig gets
+    its own slot.  The slot, not just the action, identifies which rig the clip
+    belongs to, so the export samples the right armature.
+    """
+    slot_identifier = getattr(slot, "identifier", "") if slot is not None else ""
+    slot_handle = getattr(slot, "handle", 0) if slot is not None else 0
+    fallback = ""
+    for armature in armatures:
+        animation_data = armature.animation_data
+        if animation_data is None or animation_data.action != action:
+            continue
+        assigned = getattr(animation_data, "action_slot", None)
+        assigned_identifier = getattr(assigned, "identifier", "") if assigned is not None else ""
+        if slot_identifier:
+            if assigned_identifier == slot_identifier:
+                return armature.name
+        elif not assigned_identifier:
+            return armature.name
+        if not fallback:
+            fallback = armature.name
+    if fallback:
+        return fallback
+    # Not currently bound: use the slot name, which Blender derives from the
+    # object that created it ("O<ObjectName>").
+    if slot_identifier.startswith("O"):
+        candidate = slot_identifier[1:]
+        if bpy.data.objects.get(candidate) is not None:
+            return candidate
+    return ""
+
+
 def animation_records(context):
     """Discover actions, slots and NLA strips without relying on the active action."""
     records = []
     seen = set()
     scene = context.scene
     default_range = (scene.frame_start, scene.frame_end)
+    armatures = [obj for obj in scene.objects if obj.type == "ARMATURE"]
 
     for action in bpy.data.actions:
         slots = action_slots(action)
@@ -128,6 +163,7 @@ def animation_records(context):
                 "name": action.name if len(slots) == 1 else f"{action.name} [{slot_label}]",
                 "source": "ACTION",
                 "action": action.name,
+                "armature": action_armature(action, slot, armatures),
                 "slot_identifier": slot.identifier if slot else "",
                 "slot_handle": slot.handle if slot else 0,
                 "nla_track": "",
@@ -143,7 +179,7 @@ def animation_records(context):
             records.append(record)
             seen.add(record["key"])
 
-    for armature in (obj for obj in scene.objects if obj.type == "ARMATURE"):
+    for armature in armatures:
         animation_data = armature.animation_data
         if animation_data is None:
             continue

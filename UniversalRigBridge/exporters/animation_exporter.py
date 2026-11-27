@@ -35,6 +35,17 @@ def _armature_for_item(item, armature_objects):
     # Actions are not necessarily assigned; pick the rig that uses the action.
     action = bpy.data.actions.get(item.action)
     if action is not None:
+        identifier = item.slot_identifier
+        for obj in armature_objects.values():
+            animation_data = obj.animation_data
+            if animation_data is None or animation_data.action != action:
+                continue
+            assigned = getattr(animation_data, "action_slot", None)
+            if identifier:
+                if getattr(assigned, "identifier", "") == identifier:
+                    return obj
+            elif assigned is None or not getattr(assigned, "identifier", ""):
+                return obj
         for obj in armature_objects.values():
             animation_data = obj.animation_data
             if animation_data and animation_data.action == action:

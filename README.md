@@ -108,34 +108,130 @@ blender.exe -b --python tools/urb_inspect.py -- MyProject.urb
 
 ## Importing in Unreal
 
-1. Drag `meshes/*.fbx` into the Content Browser. Import as **Skeletal Mesh**,
-   accept the detected skeleton, and keep *Import Animations* off.
-2. The FBX carries the bind pose and skin weights; bone names match
-   `skeleton.json`.
-3. Map `.urbanim` clips onto the imported skeleton using your own pipeline — the
-   format is self-describing (`tools/urb_inspect.py` prints every field). Clip
-   length, fps, bone order and root-motion channel are all in the header.
-4. Enable root motion on clips whose header lists a `root_motion_bone`.
+The repository ships an **editor Python plugin** that consumes a `.urb` package
+directly — no C++ build, no manual FBX drag-and-drop, no re-authoring of control
+rigs.
+
+### Install the plugin
+
+Copy the whole folder into your project:
+
+```
+unreal/UniversalRigBridgeImporter/  ->  <YourProject>/Plugins/UniversalRigBridgeImporter/
+```
+
+Restart the editor and confirm **Universal Rig Bridge Importer** is enabled under
+*Edit > Plugins > Scripting*. The plugin only ships Content, so enabling it is
+enough; nothing needs compiling.
+
+### Import a package
+
+From the editor's Python console (*Window > Developer Tools > Output Log*, switch
+the input mode to **Python**):
+
+```python
+import urb_importer
+urb_importer.import_package(r"D:/Exports/MyProject.urb")
+
+# or with options
+urb_importer.import_package(
+    r"D:/Exports/MyProject.urb",
+    destination="/Game/Characters/Hero",
+    replace=True,
+)
+```
+
+The importer unpacks the package, imports the FBX as a skeletal mesh, creates one
+`AnimSequence` per `.urbanim` clip on that skeleton, and sets up root motion when
+the clip carries it. It returns a summary dict with the created asset paths.
+
+For unattended runs (CI, asset cooking) use the script commandlet — this is how
+the plugin is verified here:
+
+```
+UnrealEditor-Cmd.exe <Project>.uproject -run=pythonscript -script=<script>.py ^
+  -unattended -nopause -nosplash -nullrhi -stdout
+```
+
+`LogPython:` lines in `Saved/Logs/*.log` carry the importer output.
+
+### Verify the import
+
+`urb_verify` re-reads the package and compares it with what the engine evaluates,
+independently of how the importer distributed tracks:
+
+```python
+import urb_verify
+urb_verify.verify(
+    "/Game/Characters/Hero/Hero",       # skeletal mesh asset
+    "/Game/Characters/Hero/Walk",       # animation sequence asset
+    r"D:/Exports/Hero.urb",
+)
+```
+
+For a package with several clips, pass the clip name as the fourth argument so
+the matching `.urbanim` is compared rather than whichever one comes first:
+
+```python
+urb_verify.verify(mesh_path, "/Game/Characters/Hero/Run", package, "Run")
+```
+
+It checks every bone on every frame (world position and rotation), the clip
+length against the package duration, and that root motion extraction starts at
+identity and returns the authored displacement. The report is logged as
+`[URB] verify OK` or `[URB] verify FAILED`.
+
+### What the importer handles for you
+
+- **Unit scale.** Unreal keeps bone-local translations in metres with the
+  ×100 difference on the skeleton's root bone, while the package stores
+  centimetres. The importer derives the factor from the imported rest pose
+  instead of hardcoding 100, so either FBX scale works.
+- **Bone names.** Unreal sanitises dots on FBX import (`upper_arm.L` becomes
+  `upper_arm_L`); matching is case- and punctuation-insensitive.
+- **Frame count.** `SetNumberOfFrames` takes *intervals*, so a 24-key clip is
+  written as 23 — passing 24 produced 25 keys and stretched the clip.
+- **Root motion on the component bone.** Unreal extracts root motion from
+  skeletal bone 0 only, and the FBX payload puts the Blender armature object
+  there. The importer writes the animated root onto that bone and holds the
+  authored root bone at its first pose, so the `150 cm` / `45°` delta is
+  extracted exactly once (verified across all 24 frames to `8.6e-05 cm`).
+- **Clips without root motion.** Those carry no delta block and no root bone
+  name; the importer writes a plain per-bone pose and leaves root motion off.
+- **Several clips on one rig.** Each `.urbanim` becomes its own `AnimSequence`
+  on the same skeleton, so one package can ship a whole animation set.
+- **Re-importing.** `replace=False` skips assets that already exist instead of
+  failing; `replace=True` (the default) rebuilds them.
 
 ## Root motion
 
 Root motion is extracted as a delta relative to the first sample and stored in a
 separate block. When **Keep In Pose** is off, the extracted channels are removed
 from the root's pose track so Unreal does not apply the displacement twice;
-channels you did not extract stay animated in the pose.
+channels you did not extract stay animated in the pose. The package records that
+choice (`root_motion_removed_from_pose`) and the importer rebuilds the animated
+root from the delta block in that case, so both settings import correctly.
 
 ## Tests
 
 ```
 blender.exe -b --factory-startup --python tests/test_addon.py
 blender.exe -b --factory-startup --python tests/test_units.py
+blender.exe -b --factory-startup --python tests/test_scene.py
 ```
 
-`test_addon.py` builds a skinned rig with an IK chain and a limit constraint,
-analyses it, exports a package, decodes the animation and checks that the
-exported locals reconstruct the evaluated pose. `test_units.py` covers axis
-conversion, coordinate composition, sampling rates, adaptive error bounds, root
-motion handling, NLA export and the standalone decoder.
+`test_addon.py` builds a skinned rig with an IK chain and a `LIMIT_ROTATION`
+constraint, analyses it, exports a package, decodes the animation and checks that
+the exported locals reconstruct the evaluated pose. It also asserts the baked
+spine track actually carries the constraint-clamped motion (0 → 10° → 0 → 10°), so
+a silently static bone cannot pass. `test_units.py` covers axis conversion,
+coordinate composition, sampling rates, adaptive error bounds, root motion, NLA
+export and the standalone decoder. `test_scene.py` covers shared actions across
+rigs, per-rig export, deform-only reparenting, object-transform baking,
+root-motion-free packages and error handling.
+
+`unreal/UniversalRigBridgeImporter/Content/Python/urb_verify.py` is the Unreal-side
+regression check described above; it is run from an editor commandlet.
 
 ## Architecture
 
@@ -146,6 +242,10 @@ UniversalRigBridge/
   exporters/  skeleton, animation, binary codec, metadata, package assembly
   utils/      coordinates, matrices, files, naming, logging
   ui/         panels, operators
+
+unreal/UniversalRigBridgeImporter/
+  Content/Python/urb_importer.py   reads .urb, imports FBX + AnimSequences
+  Content/Python/urb_verify.py     compares an import against its package
 ```
 
 Analysis produces plain Python dictionaries; the UI caches them in scene

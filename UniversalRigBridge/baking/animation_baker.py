@@ -449,6 +449,7 @@ def bake_clip(
         "tracks": tracks,
         "root_motion": {
             "bone": root_name if root_enabled else "",
+            "removed_from_pose": bool(remove_root_from_pose and root_enabled),
             "translations": [tuple(matrix.translation) for matrix in root_track_kept] if root_track_kept else [],
             "rotations": [tuple(matrix.to_quaternion()) for matrix in root_track_kept] if root_track_kept else [],
             "scales": [tuple(matrix.to_scale()) for matrix in root_track_kept] if root_track_kept else [],
