@@ -47,6 +47,7 @@ def encode_animation(clip):
         "start_frame": clip["start_frame"],
         "end_frame": clip["end_frame"],
         "source": clip["source"],
+        "armature": clip.get("armature", ""),
         "source_frames": list(clip["source_frames"]),
         "timestamps": list(clip["timestamps"]),
         "bone_order": bone_order,

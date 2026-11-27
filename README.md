@@ -200,6 +200,9 @@ identity and returns the authored displacement. The report is logged as
   name; the importer writes a plain per-bone pose and leaves root motion off.
 - **Several clips on one rig.** Each `.urbanim` becomes its own `AnimSequence`
   on the same skeleton, so one package can ship a whole animation set.
+- **Several rigs in one package.** Every clip records the armature it was baked
+  from, and the manifest maps each FBX to that armature. Clips are bound to the
+  skeleton of their own rig instead of the first one found.
 - **Re-importing.** `replace=False` skips assets that already exist instead of
   failing; `replace=True` (the default) rebuilds them.
 
@@ -228,7 +231,7 @@ a silently static bone cannot pass. `test_units.py` covers axis conversion,
 coordinate composition, sampling rates, adaptive error bounds, root motion, NLA
 export and the standalone decoder. `test_scene.py` covers shared actions across
 rigs, per-rig export, deform-only reparenting, object-transform baking,
-root-motion-free packages and error handling.
+root-motion-free packages, multi-rig package routing and error handling.
 
 `unreal/UniversalRigBridgeImporter/Content/Python/urb_verify.py` is the Unreal-side
 regression check described above; it is run from an editor commandlet.

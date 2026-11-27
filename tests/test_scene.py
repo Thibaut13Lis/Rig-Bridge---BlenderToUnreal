@@ -156,12 +156,21 @@ def test_export_shared_action_to_two_rigs():
             skeleton = archive.read("skeleton.json").decode("utf-8")
 
         angles = {}
+        armatures = {}
         for name, payload in decoded.items():
             # 20 vs 60 degrees about Blender X becomes rotation about Unreal Y.
             rotations = [sample["root"]["rotation"] for sample in payload["samples"]]
             angle = 2.0 * math.degrees(math.atan2(abs(rotations[-1][2]), rotations[-1][0]))
             angles[name] = round(angle, 3)
+            armatures[name] = payload["header"].get("armature", "")
         check("clips carry different poses", len(set(angles.values())) == 2, str(angles))
+        # The header must name the rig, otherwise a multi-rig package cannot be
+        # routed to the right skeleton on import.
+        check(
+            "each clip names its armature",
+            set(armatures.values()) == {"RigA", "RigB"},
+            str(armatures),
+        )
         # The absolute angle includes the bone rest basis; the authored 20 and 60
         # degrees differ by 40, and that difference must survive per-rig baking.
         difference = abs(angles["Shared [RigB]"] - angles["Shared [RigA]"])
@@ -335,6 +344,69 @@ def test_package_without_root_motion():
         UniversalRigBridge.unregister()
 
 
+def test_multi_rig_routing():
+    """A package with two rigs must carry the rig name on every clip and mesh.
+
+    The Unreal importer uses that name to bind each clip to its own skeleton, so
+    a missing ``armature`` field silently sends every clip to the first rig.
+    """
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    scene = bpy.context.scene
+    scene.render.fps = 30
+    scene.frame_start = 1
+    scene.frame_end = 6
+    rig_a = make_armature("RouteA", (0.0, 0.0, 0.0))
+    rig_b = make_armature("RouteB", (2.0, 0.0, 0.0))
+    key_rotation(rig_a, "root", [(1, 0.0), (6, 10.0)])
+    key_rotation(rig_b, "root", [(1, 0.0), (6, 20.0)])
+
+    for rig, offset in ((rig_a, 0.0), (rig_b, 2.0)):
+        bpy.ops.mesh.primitive_cylinder_add(vertices=8, radius=0.1, depth=0.4, location=(offset, 0.0, 0.2))
+        body = bpy.context.object
+        body.name = rig.name + "Body"
+        group = body.vertex_groups.new(name="root")
+        group.add(list(range(len(body.data.vertices))), 1.0, "REPLACE")
+        modifier = body.modifiers.new("Armature", "ARMATURE")
+        modifier.object = rig
+        body.parent = rig
+        body.matrix_parent_inverse = rig.matrix_world.inverted()
+
+    import UniversalRigBridge
+
+    UniversalRigBridge.register()
+    try:
+        settings = scene.urb
+        settings.project.export_directory = tempfile.mkdtemp(prefix="urb-route-")
+        settings.project.project_name = "Route"
+        settings.export.export_skeletal_mesh = True
+        settings.export.export_deform_only = False
+        settings.export.export_all_actions = True
+        bpy.ops.urb.analyse_rig()
+        bpy.ops.urb.export_to_unreal()
+        route_package = settings.last_package
+        check("multi-rig package written", os.path.exists(route_package), str(route_package))
+
+        import urb_importer as route_importer
+
+        route = route_importer.read_package(route_package)
+        manifest_pairs = {
+            (record["armature"], os.path.splitext(os.path.basename(record["file"]))[0])
+            for record in route.manifest["meshes"]
+        }
+        check(
+            "manifest maps each mesh to its rig",
+            manifest_pairs == {("RouteA", "Route_RouteA"), ("RouteB", "Route_RouteB")},
+            str(manifest_pairs),
+        )
+        check(
+            "each clip is routed to a rig",
+            {animation.armature for animation in route.animations} == {"RouteA", "RouteB"},
+            str([animation.armature for animation in route.animations]),
+        )
+    finally:
+        UniversalRigBridge.unregister()
+
+
 def test_empty_range_and_errors():
     """Failures must raise, not silently write empty clips."""
     bpy.ops.wm.read_factory_settings(use_empty=True)
@@ -363,6 +435,7 @@ def main():
         test_deform_only_when_no_deform_bones,
         test_object_transform_bake,
         test_package_without_root_motion,
+        test_multi_rig_routing,
         test_empty_range_and_errors,
     ]
     for test in tests:

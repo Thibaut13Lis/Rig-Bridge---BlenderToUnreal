@@ -464,32 +464,86 @@ def _import_meshes(package, extracted, destination, replace):
     return imported
 
 
-def _find_skeletal_mesh(package, destination):
-    """Skeletons in the package name their armature; find the matching mesh."""
-    names = [record.get("armature", "") for record in package.skeleton.get("skeletons", [])]
+def _find_skeletal_mesh(package, destination, armature=""):
+    """Skeletal mesh asset that belongs to ``armature``.
+
+    A package can contain several rigs, each with its own FBX.  The manifest
+    names the mesh objects and the armature they were exported from, so the
+    right asset can be picked instead of the first one found.
+    """
     registry = unreal.AssetRegistryHelpers.get_asset_registry()
     assets = registry.get_assets_by_path(destination, recursive=True)
     meshes = [asset for asset in assets if asset.asset_class_path.asset_name == "SkeletalMesh"]
-    for asset in meshes:
-        mesh = asset.get_asset()
-        if mesh is None:
+
+    wanted = []
+    for record in package.manifest.get("meshes", []) or []:
+        if armature and record.get("armature") not in ("", armature):
             continue
-        if names and not any(name and name in mesh.get_name() for name in names):
-            continue
-        return mesh
+        entry = record.get("file", "")
+        if entry:
+            # Unreal names the asset after the FBX file, not after the mesh.
+            wanted.append(os.path.splitext(os.path.basename(entry))[0])
+        if record.get("armature"):
+            wanted.append(record["armature"])
+        if record.get("name"):
+            wanted.append(record["name"])
+    if not wanted:
+        wanted = [
+            record.get("armature", "")
+            for record in package.skeleton.get("skeletons", [])
+            if not armature or record.get("armature") == armature
+        ]
+        wanted = [name for name in wanted if name]
+
+    for name in wanted:
+        for asset in meshes:
+            if asset.asset_name == name:
+                mesh = asset.get_asset()
+                if mesh is not None:
+                    return mesh
+    # FBX/Interchange can rename the asset; fall back to a prefix match.
+    for name in wanted:
+        for asset in meshes:
+            mesh = asset.get_asset()
+            if mesh is not None and name in mesh.get_name():
+                return mesh
+
     if len(meshes) == 1:
         return meshes[0].get_asset()
     if meshes:
-        _log(f"{len(meshes)} skeletal meshes found; using the first", warning=True)
+        _log(
+            f"{len(meshes)} skeletal meshes found"
+            + (f" for armature '{armature}'" if armature else "")
+            + "; using the first",
+            warning=True,
+        )
         return meshes[0].get_asset()
     return None
 
 
-def _import_animations(package, mesh, destination, replace):
-    skeleton_bones = _bone_names_of(mesh)
-    skeleton = mesh.skeleton
+def _mesh_for_armature(package, destination, armature, cache):
+    """Mesh asset for one armature, memoised across the package's clips."""
+    key = armature or ""
+    if key in cache:
+        return cache[key]
+    mesh = _find_skeletal_mesh(package, destination, armature)
+    cache[key] = mesh
+    return mesh
+
+
+def _import_animations(package, mesh, destination, replace, mesh_for_armature=None):
+    """Create one AnimSequence per clip on the skeleton of that clip's rig."""
     created = []
+    mesh_for_armature = mesh_for_armature or (lambda armature: mesh)
+    default_bones = _bone_names_of(mesh)
+    bone_cache = {"": default_bones}
     for animation in package.animations:
+        target_mesh = mesh_for_armature(animation.armature) or mesh
+        cache_key = animation.armature or ""
+        if cache_key not in bone_cache:
+            bone_cache[cache_key] = _bone_names_of(target_mesh)
+        skeleton_bones = bone_cache[cache_key]
+        skeleton = target_mesh.skeleton
         ordered, missing = _find_bone_order(skeleton_bones, animation)
         if missing:
             _log(
@@ -627,22 +681,37 @@ def import_package(package_path, destination="/Game/UniversalRigBridge", replace
     try:
         extracted = _extract(package_path, scratch)
         meshes = _import_meshes(package, extracted, destination, replace)
-        mesh = _find_skeletal_mesh(package, destination)
+        cache = {}
+        mesh = _mesh_for_armature(package, destination, "", cache)
         if mesh is None:
             raise UrbImportError(
                 f"no skeletal mesh found in {destination}; import the FBX payload first"
             )
-        animations = _import_animations(package, mesh, destination, replace)
+        animations = _import_animations(
+            package,
+            mesh,
+            destination,
+            replace,
+            mesh_for_armature=lambda armature: _mesh_for_armature(
+                package, destination, armature, cache
+            ),
+        )
+        skeletons = []
+        for sequence in animations:
+            skeleton = sequence.get_skeleton()
+            if skeleton is not None and skeleton.get_name() not in skeletons:
+                skeletons.append(skeleton.get_name())
         result = {
             "package": package_path,
             "destination": destination,
             "skeleton": mesh.skeleton.get_name() if mesh.skeleton else "",
+            "skeletons": skeletons,
             "meshes": meshes,
             "animations": [sequence.get_name() for sequence in animations],
         }
         _log(
             f"imported '{package.package_name}': {len(animations)} animation(s), "
-            f"target skeleton {result['skeleton']}"
+            f"target skeleton {', '.join(skeletons) or result['skeleton']}"
         )
         return result
     finally:
