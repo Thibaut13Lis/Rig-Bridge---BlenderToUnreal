@@ -86,3 +86,6 @@ venv/
 *.blend2
 *.urb
 
+
+# Built add-on archives
+dist/
