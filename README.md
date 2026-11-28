@@ -11,7 +11,8 @@ Supported target: **Blender 5.0+** with the bundled FBX exporter,
 
 ## Install
 
-1. Zip the `UniversalRigBridge` folder (the folder, not the repository).
+1. Zip the `UniversalRigBridge` folder (the folder, not the repository — a
+   ready-made archive is in `dist/`).
 2. In Blender: **Edit › Preferences › Add-ons › Install…**, pick the zip.
 3. Enable **Universal Rig Bridge**.
 4. In the 3D viewport press `N` and open the **UNIVERSAL RIG BRIDGE** tab.
