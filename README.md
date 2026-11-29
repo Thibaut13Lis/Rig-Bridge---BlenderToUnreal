@@ -146,6 +146,11 @@ error (`1.00e-06 cm` means the engine reproduces the package exactly). Clips tha
 were skipped because they already exist are reported as *Skipped*, not as a
 failure.
 
+If a window cannot open, `urb_tool` locates the engine's bundled Tcl scripts by
+absolute path (the editor reports a relative `sys.prefix`, so Tk otherwise fails
+with "Can't find a usable init.tcl") and falls back to a native Windows message
+box when Tk is genuinely unavailable.
+
 ### Import from Python
 
 The same work is available from the editor's Python console (*Window > Developer
