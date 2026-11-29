@@ -129,12 +129,19 @@ enough; nothing needs compiling.
 
 Once the plugin is enabled, **Tools > Universal Rig Bridge** holds two entries:
 
-- **Import .urb Package...** — pick the package, review its contents and
-  validation report, choose the destination folder, then press Import.
-- **Inspect .urb Package...** — same report without creating any asset.
+- **Import .urb Package...** — opens a window right away. Type or paste the
+  package path, or use **Browse...**; the window previews the contents and
+  validation report as soon as the path is valid, and **Import** stays disabled
+  until then. Choose the destination folder, then press Import.
+- **Inspect .urb Package...** — the same report, without creating any asset.
 
 Both entries are registered by the plugin's `Content/Python/init_unreal.py` at
-editor startup, so nothing has to be typed. The dialogs use the Windows common
+editor startup, so nothing has to be typed.
+
+The window is pumped by the editor's own tick instead of owning the main thread,
+so Unreal keeps responding while it is open. The package path field is there for
+the same reason: the Windows file dialog is modal, so **Browse...** is only used
+when you click it. The dialogs use the Windows common
 file dialog and a small review window; the bundled interpreter already ships
 with everything they need.
 
