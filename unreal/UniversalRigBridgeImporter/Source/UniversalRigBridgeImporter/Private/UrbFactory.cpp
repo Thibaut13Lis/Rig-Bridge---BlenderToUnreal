@@ -160,6 +160,16 @@ UObject* UUrbImportFactory::FactoryCreateFile(
 				);
 			}
 		}
+		const TArray<TSharedPtr<FJsonValue>>* ControlRigValues = nullptr;
+		if (Summary->TryGetArrayField(TEXT("control_rigs"), ControlRigValues))
+		{
+			for (const TSharedPtr<FJsonValue>& Value : *ControlRigValues)
+			{
+				Record->ImportedAssets.AddUnique(
+					FSoftObjectPath(Destination / Value->AsString())
+				);
+			}
+		}
 		break;
 	}
 

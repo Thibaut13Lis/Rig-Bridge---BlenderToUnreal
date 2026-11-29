@@ -259,6 +259,35 @@ identity and returns the authored displacement. The report is logged as
 - **Re-importing.** `replace=False` skips assets that already exist instead of
   failing; `replace=True` (the default) rebuilds them.
 
+### Control Rig
+
+Each imported rig also gets a Control Rig asset that reproduces the Blender
+control rig, so the skeleton can be posed in Unreal the way it is posed in
+Blender.
+
+- **Controls** are the bones the addon classified as controls, placed at their
+  Blender rest position with the Blender parenting. Bones that a constraint
+  drives are relays, not animator handles, so they are left out.
+- **No hand-holding.** The rig is generated from the package metadata
+  (`metadata/bones.json` and `metadata/constraints.json`), never from bone
+  names.
+- **Bones follow controls** through `delta = control × control_rest⁻¹`, then
+  `bone = delta × bone_rest`, so the rest pose is exact and the skeleton's unit
+  scale is preserved.
+- **Limbs** recorded as two-bone IK keep solving as IK: a hand or foot control
+  moves the whole chain. The pole control steers the bend plane.
+- **Several rigs in one package** each get their own Control Rig, one per
+  skeletal mesh.
+
+Generation is best effort: a package without control bones, or a rig that
+cannot be built, is imported without a Control Rig and the import still
+succeeds. The import report lists the rigs under `Control Rigs:`.
+
+The graph is authored node by node in isolation and imported in one batch,
+including its links, because Unreal's graph API slows down as the graph grows
+(a single link costs ~120 ms at 300 nodes). That keeps rig generation around
+27 s for a 77-control rig; most of an import is Unreal's own FBX build.
+
 ## Troubleshooting
 
 **Unreal says `Unknown extension 'urb'`.** The plugin's C++ module is not loaded.
@@ -326,6 +355,7 @@ unreal/UniversalRigBridgeImporter/
   UniversalRigBridgeImporter.uplugin   plugin descriptor (editor module)
   Source/UniversalRigBridgeImporter/   native factory that claims .urb
   Content/Python/urb_importer.py       reads .urb, imports FBX + AnimSequences
+  Content/Python/urb_controlrig.py     builds the Control Rig from package metadata
   Content/Python/urb_verify.py         compares an import against its package
   Content/Python/urb_tool.py           Tools menu, file dialog, result report
   Content/Python/init_unreal.py        registers the menu at editor startup

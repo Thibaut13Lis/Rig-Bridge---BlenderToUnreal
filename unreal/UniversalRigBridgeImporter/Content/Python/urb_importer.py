@@ -697,7 +697,55 @@ def _sanitize_asset_name(name):
     return cleaned
 
 
-def import_package(package_path, destination="/Game/UniversalRigBridge", replace=True):
+def _generate_control_rigs(package, extracted, destination, replace, cache):
+    """Create one Control Rig per rig recorded in the package."""
+    try:
+        from . import urb_controlrig
+    except ImportError:
+        try:
+            import urb_controlrig
+        except ImportError as error:
+            _log(f"Control Rig module unavailable: {error}", warning=True)
+            return []
+    rigs = []
+    seen = set()
+    for record in package.skeleton.get("skeletons", []) or []:
+        armature = record.get("armature") or ""
+        key = armature or ""
+        if key in seen:
+            continue
+        seen.add(key)
+        mesh = _mesh_for_armature(package, destination, armature, cache)
+        if mesh is None:
+            continue
+        # Several armatures can resolve to the same mesh when only one FBX
+        # payload exists; one Control Rig per mesh is enough.
+        mesh_key = mesh.get_path_name()
+        if mesh_key in seen:
+            continue
+        seen.add(mesh_key)
+        name = f"{package.package_name}_{armature}" if armature else package.package_name
+        try:
+            rig = urb_controlrig.generate(
+                mesh,
+                extracted,
+                package.manifest,
+                armature,
+                destination,
+                name,
+                replace,
+            )
+        except Exception as error:  # noqa: BLE001 - never fail the import
+            _log(f"Control Rig generation failed: {error}", warning=True)
+            rig = None
+        if rig is not None:
+            rigs.append(rig.get_name())
+    if rigs:
+        _log(f"control rigs: {', '.join(rigs)}")
+    return rigs
+
+
+def import_package(package_path, destination="/Game/UniversalRigBridge", replace=True, control_rig=True):
     """Import a .urb package. Returns a summary dictionary."""
     package = read_package(package_path)
     destination = destination.rstrip("/")
@@ -742,7 +790,12 @@ def import_package(package_path, destination="/Game/UniversalRigBridge", replace
             "skeletons": skeletons,
             "meshes": meshes,
             "animations": [sequence.get_name() for sequence in animations],
+            "control_rigs": [],
         }
+        if control_rig:
+            result["control_rigs"] = _generate_control_rigs(
+                package, extracted, destination, replace, cache
+            )
         _log(
             f"imported '{package.package_name}': {len(animations)} animation(s), "
             f"target skeleton {', '.join(skeletons) or result['skeleton']}"

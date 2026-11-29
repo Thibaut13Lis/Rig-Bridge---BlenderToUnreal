@@ -249,11 +249,13 @@ def run_import(package_path, destination=DEFAULT_DESTINATION, replace=True, veri
         for path in result.get("meshes", [])
         if path.rsplit("/", 1)[-1].rsplit(".", 1)[-1] not in skeleton_names
     ]
+    rigs = result.get("control_rigs") or []
     lines = [
         f"Package '{os.path.basename(package_path)}' -> {destination}",
         f"Meshes: {len(meshes)}",
         f"Animations: {', '.join(imported) or 'none in this package'}",
         f"Skeletons: {', '.join(result.get('skeletons', [])) or 'none'}",
+        f"Control Rigs: {', '.join(rigs) or 'none'}",
     ]
     if not expected:
         lines.append(
