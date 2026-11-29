@@ -187,6 +187,37 @@ def preserved_selection():
             bpy.context.view_layer.objects.active = selected[0]
 
 
+@contextmanager
+def temporarily_visible(objects):
+    """Make ``objects`` selectable for the FBX exporter, then restore their state.
+
+    Blender's FBX exporter only writes selected objects, and an object hidden in
+    the viewport cannot be selected: ``select_set`` silently does nothing and the
+    file ends up containing nothing but a header.  Meshes are frequently hidden
+    in the viewport (rigs whose body is hidden while animating), so the export
+    has to unhide them rather than drop the geometry.
+    """
+    state = []
+    for obj in objects:
+        state.append((obj, obj.hide_viewport, obj.hide_get(), obj.hide_select))
+        obj.hide_viewport = False
+        obj.hide_select = False
+        try:
+            obj.hide_set(False)
+        except RuntimeError:  # Object not in the current view layer.
+            pass
+    try:
+        yield
+    finally:
+        for obj, hide_viewport, hidden, hide_select in state:
+            obj.hide_viewport = hide_viewport
+            obj.hide_select = hide_select
+            try:
+                obj.hide_set(hidden)
+            except RuntimeError:
+                pass
+
+
 def _export_meshes(staging, analysis, armature_objects, package_name, settings):
     mesh_directory = ensure_directory(os.path.join(staging, "meshes"))
     references = []
@@ -203,10 +234,17 @@ def _export_meshes(staging, analysis, armature_objects, package_name, settings):
     with preserved_selection():
         for armature_name, objects in meshes_by_armature.items():
             armature_obj = armature_objects[armature_name]
-            _select_only([armature_obj] + objects)
             filename = f"{sanitize(package_name)}_{sanitize(armature_name)}.fbx"
             path = os.path.join(mesh_directory, filename)
-            _export_fbx(path, armature_obj, deform_only=deform_only)
+            with temporarily_visible([armature_obj] + objects):
+                _select_only([armature_obj] + objects)
+                missing = [obj.name for obj in objects if not obj.select_get()]
+                if missing:
+                    raise ExportError(
+                        f"These objects could not be selected for export: {', '.join(missing)}"
+                    )
+                _export_fbx(path, armature_obj, deform_only=deform_only)
+            _verify_exported_geometry(path, objects)
             for obj in objects:
                 references.append(
                     {
@@ -218,6 +256,38 @@ def _export_meshes(staging, analysis, armature_objects, package_name, settings):
                     }
                 )
     return references
+
+
+def _verify_exported_geometry(path, objects):
+    """Fail loudly when the FBX holds no mesh geometry.
+
+    The exporter reports ``FINISHED`` even when it wrote an armature-only file,
+    because a hidden object cannot be selected and simply gets dropped.  Reading
+    the FBX records is cheap next to importing a broken package in Unreal.
+    """
+    expected = sum(len(obj.data.vertices) for obj in objects)
+    if expected == 0:
+        return
+    if _fbx_geometry_count(path) == 0:
+        raise ExportError(
+            f"FBX export wrote no geometry for {len(objects)} mesh(es) "
+            f"({expected} vertices expected). Check that the meshes are not hidden "
+            "and that the armature deforms them."
+        )
+
+
+def _fbx_geometry_count(path):
+    """Number of Geometry records in an FBX file (binary or ASCII)."""
+    with open(path, "rb") as handle:
+        head = handle.read(64)
+    if head.startswith(b"Kaydara FBX Binary"):
+        # Node names are stored as length-prefixed strings, so the plain byte
+        # sequence is findable without a full parser.
+        with open(path, "rb") as handle:
+            data = handle.read()
+        return data.count(b"Geometry")
+    with open(path, "r", encoding="utf-8", errors="ignore") as handle:
+        return sum(1 for line in handle if "Geometry:" in line)
 
 
 def _select_only(objects):

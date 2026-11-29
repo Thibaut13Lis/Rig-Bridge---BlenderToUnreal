@@ -472,7 +472,18 @@ def _import_meshes(package, extracted, destination, replace):
         options.set_editor_property("import_textures", False)
         task.set_editor_property("options", options)
         unreal.AssetToolsHelpers.get_asset_tools().import_asset_tasks([task])
-        imported.extend(task.get_editor_property("imported_object_paths") or [])
+        created = list(task.get_editor_property("imported_object_paths") or [])
+        if not created:
+            # A package can list a mesh whose FBX holds no geometry (an export
+            # that silently failed in Blender).  Say so: otherwise the package
+            # looks imported while the rig has no mesh to animate.
+            _log(
+                f"'{entry}' produced no geometry; the FBX payload is empty. "
+                "Re-export the package from Blender.",
+                warning=True,
+            )
+            continue
+        imported.extend(created)
         _log(f"imported mesh {entry}")
     return imported
 
@@ -714,6 +725,16 @@ def import_package(package_path, destination="/Game/UniversalRigBridge", replace
             skeleton = sequence.get_skeleton()
             if skeleton is not None and skeleton.get_name() not in skeletons:
                 skeletons.append(skeleton.get_name())
+        # A package without animations still has a rig, and the caller needs to
+        # know which skeleton received the mesh.  Collect them from the meshes.
+        if not skeletons:
+            for armature_name in package.skeleton.get("skeletons", []) or []:
+                candidate = _mesh_for_armature(
+                    package, destination, armature_name.get("armature", ""), cache
+                )
+                skeleton = candidate.skeleton if candidate is not None else None
+                if skeleton is not None and skeleton.get_name() not in skeletons:
+                    skeletons.append(skeleton.get_name())
         result = {
             "package": package_path,
             "destination": destination,

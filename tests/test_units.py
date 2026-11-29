@@ -468,6 +468,75 @@ def test_package_inspector_round_trip():
     check("inspector computes duration", close(urb_inspect.duration(decoded), 2.0, 1e-6), str(urb_inspect.duration(decoded)))
 
 
+def test_hidden_mesh_still_exports_geometry():
+    """A mesh hidden in the viewport must still reach the FBX.
+
+    Blender drops hidden objects from a ``use_selection`` export, and the FBX
+    operator still reports FINISHED.  That produced packages whose second rig had
+    a 4 KB mesh file: nothing to import in Unreal, with no error anywhere.
+    """
+    import tempfile
+
+    from UniversalRigBridge.exporters import package_exporter
+
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    armature_data = bpy.data.armatures.new("RigData")
+    rig = bpy.data.objects.new("Rig", armature_data)
+    bpy.context.collection.objects.link(rig)
+    bpy.context.view_layer.objects.active = rig
+    bpy.ops.object.mode_set(mode="EDIT")
+    bone = armature_data.edit_bones.new("root")
+    bone.head = (0.0, 0.0, 0.0)
+    bone.tail = (0.0, 0.0, 1.0)
+    bpy.ops.object.mode_set(mode="OBJECT")
+
+    mesh_data = bpy.data.meshes.new("BodyData")
+    mesh_data.from_pydata([(0, 0, 0), (1, 0, 0), (1, 0, 1), (0, 0, 1)], [], [(0, 1, 2, 3)])
+    mesh_data.update()
+    body = bpy.data.objects.new("Body", mesh_data)
+    bpy.context.collection.objects.link(body)
+    body.parent = rig
+    modifier = body.modifiers.new("Armature", "ARMATURE")
+    modifier.object = rig
+    body.vertex_groups.new(name="root").add([0, 1, 2, 3], 1.0, "REPLACE")
+
+    body.hide_set(True)
+    body.hide_viewport = True
+    body.hide_select = True
+
+    settings = type(
+        "Settings",
+        (),
+        {"export": type("Export", (), {"export_deform_only": False})()},
+    )()
+    staging = tempfile.mkdtemp(prefix="urb-hidden-")
+    try:
+        references = package_exporter._export_meshes(
+            staging, {"armatures": []}, {"Rig": rig}, "Hidden", settings
+        )
+        check("hidden mesh is exported", len(references) == 1, str(references))
+        exported = os.path.join(staging, references[0]["file"]) if references else ""
+        check(
+            "hidden mesh keeps its geometry",
+            bool(references) and package_exporter._fbx_geometry_count(exported) > 0,
+            exported,
+        )
+        check("hidden state is restored", body.hide_get() and body.hide_viewport)
+
+        empty = os.path.join(staging, "empty.fbx")
+        with open(empty, "wb") as handle:
+            handle.write(b"Kaydara FBX Binary  \x00" * 16)
+        try:
+            package_exporter._verify_exported_geometry(empty, [body])
+            check("empty FBX is rejected", False)
+        except package_exporter.ExportError:
+            check("empty FBX is rejected", True)
+    finally:
+        import shutil
+
+        shutil.rmtree(staging, ignore_errors=True)
+
+
 def main():
     tests = [
         test_axis_convention,
@@ -484,6 +553,7 @@ def main():
         test_source_fps_is_recorded,
         test_quaternion_continuity,
         test_package_inspector_round_trip,
+        test_hidden_mesh_still_exports_geometry,
     ]
     for test in tests:
         try:

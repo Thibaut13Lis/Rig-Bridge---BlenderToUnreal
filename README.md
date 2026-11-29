@@ -109,9 +109,8 @@ blender.exe -b --python tools/urb_inspect.py -- MyProject.urb
 
 ## Importing in Unreal
 
-The repository ships an **editor Python plugin** that consumes a `.urb` package
-directly — no C++ build, no manual FBX drag-and-drop, no re-authoring of control
-rigs.
+The repository ships an **editor plugin** that consumes a `.urb` package
+directly — no manual FBX drag-and-drop, no re-authoring of control rigs.
 
 ### Install the plugin
 
@@ -121,42 +120,58 @@ Copy the whole folder into your project:
 unreal/UniversalRigBridgeImporter/  ->  <YourProject>/Plugins/UniversalRigBridgeImporter/
 ```
 
-Restart the editor and confirm **Universal Rig Bridge Importer** is enabled under
-*Edit > Plugins > Scripting*. The plugin only ships Content, so enabling it is
-enough; nothing needs compiling.
+The plugin contains an editor **C++ module**, so the project has to be compiled
+once after the first install: open `<Project>.sln`, or run
+`Build.bat <Project>Editor Win64 Development -Project=<Project>.uproject`.
+A Blueprint-only project gets the module compiled the first time it is opened
+(the editor offers to rebuild). After that, **Edit > Plugins > Animation >
+Universal Rig Bridge Importer** should be enabled.
+
+> The module is needed for one specific reason: Unreal decides whether a dropped
+> file is acceptable by asking every `UFactory` which extensions it declares.
+> Python cannot add to that list, which is why a pure-Python plugin can only
+> offer a menu.
+
+### Drag a package into the Content Browser
+
+Drop `MyProject.urb` onto a Content Browser folder. Unreal accepts the
+extension, calls the import, and creates:
+
+```
+<Destination>/MyProject.urb            (record asset: source path, contents)
+<Destination>/MyProject/               (everything the package contains)
+    MyProject_Armature_Skeleton
+    MyProject_Armature                 (skeletal mesh)
+    A_Idle, B_Jump                     (one AnimSequence per clip)
+```
+
+Assets are created in a folder named after the package, so a drop never scatters
+assets into a shared folder. Drop it again with *Replace Existing* on and the
+same assets are overwritten.
+
+The record asset lists the source path, the destination, the skeletons that
+received animations, every created asset, and `ImportSucceeded`.
 
 ### Import a package (menu)
 
-Once the plugin is enabled, **Tools > Universal Rig Bridge** holds two entries:
+**Tools > Universal Rig Bridge** holds two entries:
 
-- **Import .urb Package...** — opens a window right away. Type or paste the
-  package path, or use **Browse...**; the window previews the contents and
-  validation report as soon as the path is valid, and **Import** stays disabled
-  until then. Choose the destination folder, then press Import.
-- **Inspect .urb Package...** — the same report, without creating any asset.
+- **Import .urb Package...** — asks for a package with the native Windows file
+  dialog, imports it into `/Game/UniversalRigBridge`, and reports every clip
+  with its verification error.
+- **Inspect .urb Package...** — the contents and validation report, without
+  creating any asset.
 
-Both entries are registered by the plugin's `Content/Python/init_unreal.py` at
-editor startup, so nothing has to be typed.
-
-The window is pumped by the editor's own tick instead of owning the main thread,
-so Unreal keeps responding while it is open. The package path field is there for
-the same reason: the Windows file dialog is modal, so **Browse...** is only used
-when you click it. The dialogs use the Windows common
-file dialog and a small review window; the bundled interpreter already ships
-with everything they need.
-
-> `.urb` is a package, not an Unreal asset format, so dragging it into the
-> Content Browser does nothing. Use the menu entries above.
+Both are registered by `Content/Python/init_unreal.py` at editor startup. They
+use native Windows dialogs only: Tk is deliberately avoided because its event
+loop fights the editor's own and has crashed the editor from inside the Python
+process (`Abort signal received`).
 
 After importing, the result window lists every created clip with its verification
 error (`1.00e-06 cm` means the engine reproduces the package exactly). Clips that
 were skipped because they already exist are reported as *Skipped*, not as a
-failure.
-
-If a window cannot open, `urb_tool` locates the engine's bundled Tcl scripts by
-absolute path (the editor reports a relative `sys.prefix`, so Tk otherwise fails
-with "Can't find a usable init.tcl") and falls back to a native Windows message
-box when Tk is genuinely unavailable.
+failure. A mesh whose FBX holds no geometry is reported as a warning instead of
+failing silently — see *Troubleshooting*.
 
 ### Import from Python
 
@@ -244,6 +259,29 @@ identity and returns the authored displacement. The report is logged as
 - **Re-importing.** `replace=False` skips assets that already exist instead of
   failing; `replace=True` (the default) rebuilds them.
 
+## Troubleshooting
+
+**Unreal says `Unknown extension 'urb'`.** The plugin's C++ module is not loaded.
+Enable the plugin and rebuild the project; a Python-only plugin cannot make
+Unreal accept a new extension.
+
+**The drop creates only the record asset, no mesh.** The package lists a mesh
+whose FBX contains no geometry. `urb_inspect` shows the mesh entries; the
+importer logs *"produced no geometry; the FBX payload is empty"*. Re-export from
+Blender. This used to happen silently when a mesh was hidden in the viewport —
+Blender's FBX exporter drops hidden objects and still reports success. The
+exporter now unhides objects for the duration of the export, restores their
+state afterwards, and raises an error instead of writing an empty FBX.
+
+**No animations in a package.** The manifest lists `"animations": []`, which
+means nothing was selected in **Animation Manager** at export time. Clips are
+exported only when they are ticked in that panel.
+
+**A clip animates a bone the skeleton does not have.** Unreal's FBX import
+sanitises bone names (`upper_arm.L` becomes `upper_arm_L`), and the importer
+matches on the sanitised form. Bones that still cannot be matched are listed in
+a warning and their tracks are skipped, so the rest of the clip still applies.
+
 ## Root motion
 
 Root motion is extracted as a delta relative to the first sample and stored in a
@@ -285,10 +323,12 @@ UniversalRigBridge/
   ui/         panels, operators
 
 unreal/UniversalRigBridgeImporter/
-  Content/Python/urb_importer.py   reads .urb, imports FBX + AnimSequences
-  Content/Python/urb_verify.py     compares an import against its package
-  Content/Python/urb_tool.py       Tools menu, file dialog, review window
-  Content/Python/init_unreal.py    registers the menu at editor startup
+  UniversalRigBridgeImporter.uplugin   plugin descriptor (editor module)
+  Source/UniversalRigBridgeImporter/   native factory that claims .urb
+  Content/Python/urb_importer.py       reads .urb, imports FBX + AnimSequences
+  Content/Python/urb_verify.py         compares an import against its package
+  Content/Python/urb_tool.py           Tools menu, file dialog, result report
+  Content/Python/init_unreal.py        registers the menu at editor startup
 ```
 
 Analysis produces plain Python dictionaries; the UI caches them in scene
