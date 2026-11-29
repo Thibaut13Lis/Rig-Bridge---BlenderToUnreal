@@ -100,6 +100,84 @@ def pick_package_file(title=TITLE):
     return buffer.value
 
 
+def _locate_tcl():
+    """Point Tcl/Tk at the engine's bundled scripts before ``tkinter`` loads.
+
+    The editor's interpreter reports a *relative* ``sys.prefix``
+    (``../../../Engine/Binaries/ThirdParty/Python3/Win64``), so Tk looks for its
+    script library relative to the process working directory and fails with
+    "Can't find a usable init.tcl" whenever the editor was not started from that
+    folder.  Resolving the real path removes that dependency.
+    """
+    import glob
+    import os
+    import sys
+
+    candidates = []
+    try:
+        import _tkinter
+
+        candidates.append(os.path.dirname(os.path.dirname(_tkinter.__file__)))
+    except Exception:  # noqa: BLE001
+        pass
+    if sys.executable:
+        candidates.append(os.path.dirname(sys.executable))
+    for base in candidates:
+        tcl_dirs = sorted(
+            path
+            for path in glob.glob(os.path.join(base, "tcl", "tcl[0-9]*"))
+            if os.path.isdir(path)
+        )
+        tk_dirs = sorted(
+            path
+            for path in glob.glob(os.path.join(base, "tcl", "tk[0-9]*"))
+            if os.path.isdir(path)
+        )
+        if tcl_dirs and tk_dirs:
+            os.environ["TCL_LIBRARY"] = tcl_dirs[-1]
+            os.environ["TK_LIBRARY"] = tk_dirs[-1]
+            return True
+    return False
+
+
+def _tk_available():
+    """True when a Tk window can actually be opened."""
+    try:
+        root = _tk_root()
+        root.destroy()
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _message_box(title, text, error=False):
+    """Native message box, used when Tk is unusable."""
+    import ctypes
+
+    flags = 0x00000010 if error else 0x00000040  # MB_ICONERROR / MB_ICONINFORMATION
+    flags |= 0x00040000  # MB_TOPMOST
+    try:
+        ctypes.windll.user32.MessageBoxW(
+            _active_window() or None, str(text), str(title), flags
+        )
+    except Exception:  # noqa: BLE001
+        if unreal is not None:
+            (unreal.log_error if error else unreal.log)(f"[URB] {title}: {text}")
+
+
+def _ask_yes_no(title, text):
+    """Native Yes/No box; falls back to 'no' if it cannot be shown."""
+    import ctypes
+
+    flags = 0x00000004 | 0x00040000  # MB_YESNO | MB_TOPMOST
+    try:
+        return ctypes.windll.user32.MessageBoxW(
+            _active_window() or None, str(text), str(title), flags
+        ) == 6  # IDYES
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _tk_root():
     import tkinter
 
@@ -107,6 +185,12 @@ def _tk_root():
     root.withdraw()
     root.attributes("-topmost", True)
     return root
+
+
+try:  # Anchor Tcl at import time, so no window can fail on a relative prefix.
+    _locate_tcl()
+except Exception:  # noqa: BLE001 - a missing Tk only disables the review window
+    pass
 
 
 # ------------------------------------------------------------ package info
@@ -213,13 +297,17 @@ def _validation_issues(package):
 
 def show_summary(package_path):
     """Read-only inspector window."""
-    import tkinter
-    from tkinter import scrolledtext
-
     try:
         body = package_summary(package_path)
     except Exception as error:  # noqa: BLE001
         body = f"Could not read the package:\n\n{error}"
+
+    if not _tk_available():
+        _message_box(f"{TITLE} - Package", body)
+        return
+
+    import tkinter
+    from tkinter import scrolledtext
 
     root = _tk_root()
     root.title(f"{TITLE} - Package")
@@ -304,24 +392,39 @@ def run_import(package_path, destination=DEFAULT_DESTINATION, replace=True, veri
 
 def show_import_dialog(package_path=""):
     """Review window: package details, destination, replace flag, Import."""
-    import tkinter
-    from tkinter import messagebox, scrolledtext
-
     path = package_path or pick_package_file(f"{TITLE} - Select a package")
     if not path:
         return
     if not os.path.isfile(path):
-        messagebox.showerror(TITLE, f"File not found:\n{path}")
+        _message_box(TITLE, f"File not found:\n{path}", error=True)
         return
-
-    root = _tk_root()
-    root.title(f"{TITLE} - Import")
-    root.geometry("860x660")
 
     try:
         info = package_summary(path)
     except Exception as error:  # noqa: BLE001
         info = f"Could not read the package:\n\n{error}"
+
+    if not _tk_available():
+        # No Tk: confirm with native boxes and use the default destination.
+        preview = "\n".join(info.splitlines()[:14])
+        if not _ask_yes_no(
+            f"{TITLE} - Import",
+            f"{preview}\n\nImport into {DEFAULT_DESTINATION}?",
+        ):
+            return
+        try:
+            ok, message = run_import(path, DEFAULT_DESTINATION, True)
+        except Exception:  # noqa: BLE001
+            ok, message = False, traceback.format_exc()
+        _message_box(f"{TITLE} - Import", message, error=not ok)
+        return
+
+    import tkinter
+    from tkinter import messagebox, scrolledtext
+
+    root = _tk_root()
+    root.title(f"{TITLE} - Import")
+    root.geometry("860x660")
 
     text = scrolledtext.ScrolledText(root, height=24, wrap="word", font=("Consolas", 9))
     text.pack(fill="both", expand=True, padx=8, pady=(8, 4))
@@ -361,14 +464,35 @@ def show_import_dialog(package_path=""):
 
 def open_import():
     """Menu action: pick a package, then import it."""
-    show_import_dialog()
+    try:
+        show_import_dialog()
+    except Exception:  # noqa: BLE001
+        detail = traceback.format_exc()
+        if unreal is not None:
+            unreal.log_error(f"[URB] import dialog failed:\n{detail}")
+        _message_box(
+            TITLE,
+            "The package dialog could not open. The full error was written to the "
+            f"Output Log.\n\n{detail.splitlines()[-1]}",
+            error=True,
+        )
 
 
 def open_inspector():
     """Menu action: inspect a package without importing anything."""
-    path = pick_package_file(f"{TITLE} - Inspect a package")
-    if path:
-        show_summary(path)
+    try:
+        path = pick_package_file(f"{TITLE} - Inspect a package")
+        if path:
+            show_summary(path)
+    except Exception:  # noqa: BLE001
+        detail = traceback.format_exc()
+        if unreal is not None:
+            unreal.log_error(f"[URB] inspector failed:\n{detail}")
+        _message_box(
+            TITLE,
+            f"The package inspector could not open.\n\n{detail.splitlines()[-1]}",
+            error=True,
+        )
 
 
 # -------------------------------------------------------------------- menu
