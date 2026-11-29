@@ -316,13 +316,59 @@ def show_summary(package_path):
     text.pack(fill="both", expand=True, padx=8, pady=8)
     text.insert("1.0", body)
     text.configure(state="disabled")
-    tkinter.Button(root, text="Close", command=root.destroy, width=12).pack(pady=(0, 8))
-    root.mainloop()
+    window = {}
+    tkinter.Button(root, text="Close", command=lambda: window["stop"](), width=12).pack(pady=(0, 8))
+    _run_window(root, window)
 
 
-# ---------------------------------------------------------------- importing
+# ------------------------------------------------------------------ tk pump
+
+# ``root.mainloop()`` would own the editor's main thread: Slate stops ticking and
+# the whole editor appears frozen.  Instead, windows are pumped from the editor's
+# own post-tick callback, so Unreal stays responsive while a dialog is open.
 
 
+def _run_window(root, state=None):
+    """Show ``root`` and pump it from Slate until it is destroyed.
+
+    ``state`` receives a ``stop`` callable so buttons can close the window
+    without relying on a module-level list.
+    """
+    state = state if state is not None else {}
+
+    if unreal is None:  # Outside the editor: a normal blocking loop is fine.
+        root.mainloop()
+        return
+
+    holder = {"handle": None, "alive": True}
+
+    def _stop():
+        if not holder["alive"]:
+            return
+        holder["alive"] = False
+        if holder["handle"] is not None:
+            try:
+                unreal.unregister_slate_post_tick_callback(holder["handle"])
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            root.destroy()
+        except Exception:  # noqa: BLE001 - already gone
+            pass
+
+    def _pump(delta):
+        if not holder["alive"]:
+            return
+        try:
+            root.update()
+            if not root.winfo_exists():
+                _stop()
+        except Exception:  # noqa: BLE001 - window closed while pumping
+            _stop()
+
+    state["stop"] = _stop
+    root.protocol("WM_DELETE_WINDOW", _stop)
+    holder["handle"] = unreal.register_slate_post_tick_callback(_pump)
 def run_import(package_path, destination=DEFAULT_DESTINATION, replace=True, verify=True):
     """Import one package and return ``(ok, message)``.
 
@@ -391,20 +437,24 @@ def run_import(package_path, destination=DEFAULT_DESTINATION, replace=True, veri
 
 
 def show_import_dialog(package_path=""):
-    """Review window: package details, destination, replace flag, Import."""
-    path = package_path or pick_package_file(f"{TITLE} - Select a package")
-    if not path:
-        return
-    if not os.path.isfile(path):
-        _message_box(TITLE, f"File not found:\n{path}", error=True)
-        return
+    """Review window: package path, details, destination, replace flag, Import.
 
-    try:
-        info = package_summary(path)
-    except Exception as error:  # noqa: BLE001
-        info = f"Could not read the package:\n\n{error}"
+    The window opens immediately and stays responsive.  The package path can be
+    typed or chosen with **Browse**; that system dialog is modal, so it is only
+    opened when the user asks for it.
+    """
+    path = package_path
 
     if not _tk_available():
+        if not path:
+            path = pick_package_file(f"{TITLE} - Select a package")
+        if not path or not os.path.isfile(path):
+            _message_box(TITLE, f"File not found:\n{path}", error=True)
+            return
+        try:
+            info = package_summary(path)
+        except Exception as error:  # noqa: BLE001
+            info = f"Could not read the package:\n\n{error}"
         # No Tk: confirm with native boxes and use the default destination.
         preview = "\n".join(info.splitlines()[:14])
         if not _ask_yes_no(
@@ -420,16 +470,44 @@ def show_import_dialog(package_path=""):
         return
 
     import tkinter
-    from tkinter import messagebox, scrolledtext
+    from tkinter import scrolledtext
 
     root = _tk_root()
     root.title(f"{TITLE} - Import")
-    root.geometry("860x660")
+    root.geometry("880x700")
+
+    source = tkinter.StringVar(value=path)
+    source_row = tkinter.Frame(root)
+    source_row.pack(fill="x", padx=8, pady=(8, 2))
+    tkinter.Label(source_row, text="Package").pack(side="left")
+    tkinter.Entry(source_row, textvariable=source, width=78).pack(
+        side="left", fill="x", expand=True, padx=6
+    )
 
     text = scrolledtext.ScrolledText(root, height=24, wrap="word", font=("Consolas", 9))
     text.pack(fill="both", expand=True, padx=8, pady=(8, 4))
-    text.insert("1.0", info)
     text.configure(state="disabled")
+
+    def refresh(*_args):
+        candidate = source.get().strip().strip('"')
+        if not candidate:
+            body = "Choose a .urb package to see its contents."
+            good = False
+        elif not os.path.isfile(candidate):
+            body = f"File not found:\n{candidate}"
+            good = False
+        else:
+            try:
+                body = package_summary(candidate)
+                good = True
+            except Exception as error:  # noqa: BLE001
+                body = f"Could not read the package:\n\n{error}"
+                good = False
+        text.configure(state="normal")
+        text.delete("1.0", "end")
+        text.insert("1.0", body)
+        text.configure(state="disabled")
+        import_button.configure(state="normal" if good else "disabled")
 
     form = tkinter.Frame(root)
     form.pack(fill="x", padx=8)
@@ -443,23 +521,57 @@ def show_import_dialog(package_path=""):
     )
     form.columnconfigure(1, weight=1)
 
+    status = tkinter.StringVar(value="")
+    tkinter.Label(root, textvariable=status, anchor="w", fg="#404040", justify="left").pack(
+        fill="x", padx=8
+    )
+
     buttons = tkinter.Frame(root)
     buttons.pack(fill="x", padx=8, pady=8)
 
+    window = {}
+
+    def browse():
+        chosen = pick_package_file(f"{TITLE} - Select a package")
+        if chosen:
+            source.set(chosen)
+            refresh()
+
     def do_import():
+        candidate = source.get().strip().strip('"')
+        if not os.path.isfile(candidate):
+            status.set(f"File not found:\n{candidate}")
+            return
         target = destination.get().strip().rstrip("/") or DEFAULT_DESTINATION
-        buttons.winfo_children()[0].configure(state="disabled")
+        import_button.configure(state="disabled")
+        status.set("Importing... the editor stays responsive.")
         root.update_idletasks()
         try:
-            ok, message = run_import(path, target, bool(replace.get()))
+            ok, message = run_import(candidate, target, bool(replace.get()))
         except Exception:  # noqa: BLE001
             ok, message = False, traceback.format_exc()
-        root.destroy()
-        (messagebox.showinfo if ok else messagebox.showerror)(f"{TITLE} - Import", message)
+        if unreal is not None:
+            (unreal.log if ok else unreal.log_error)(f"[URB] {message}")
+        # Keep the result visible in the window and in the Output Log instead of
+        # opening a modal Tk box, which would freeze the editor while it waits.
+        summary = "\n".join(message.splitlines()[:6])
+        status.set(("Done.\n" if ok else "Failed.\n") + summary)
+        import_button.configure(state="normal")
+        close_button.configure(text="Close")
 
-    tkinter.Button(buttons, text="Import", command=do_import, width=14).pack(side="left")
-    tkinter.Button(buttons, text="Cancel", command=root.destroy, width=12).pack(side="left", padx=6)
-    root.mainloop()
+    import_button = tkinter.Button(buttons, text="Import", command=do_import, width=14)
+    import_button.pack(side="left")
+    tkinter.Button(buttons, text="Browse...", command=browse, width=12).pack(
+        side="left", padx=6
+    )
+    close_button = tkinter.Button(
+        buttons, text="Cancel", command=lambda: window["stop"](), width=12
+    )
+    close_button.pack(side="left", padx=6)
+
+    refresh()
+    source.trace_add("write", lambda *_: refresh())
+    _run_window(root, window)
 
 
 def open_import():
