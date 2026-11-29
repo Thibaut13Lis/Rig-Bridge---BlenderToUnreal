@@ -75,6 +75,19 @@ class UrbAnimation:
     def has_root_motion(self):
         return bool(self.root_motion)
 
+    @property
+    def sparse_bones(self):
+        """True when some samples lack a bone listed in the bone table.
+
+        A track with missing samples cannot be written as a full key array, so
+        the importer has to either pad it or refuse the clip.
+        """
+        expected = set(self.bone_order)
+        for sample in self.samples:
+            if set(sample) != expected:
+                return True
+        return False
+
 
 def read_urbanim(data):
     """Decode one .urbanim payload. Mirrors tools/urb_inspect.py."""

@@ -125,10 +125,31 @@ Restart the editor and confirm **Universal Rig Bridge Importer** is enabled unde
 *Edit > Plugins > Scripting*. The plugin only ships Content, so enabling it is
 enough; nothing needs compiling.
 
-### Import a package
+### Import a package (menu)
 
-From the editor's Python console (*Window > Developer Tools > Output Log*, switch
-the input mode to **Python**):
+Once the plugin is enabled, **Tools > Universal Rig Bridge** holds two entries:
+
+- **Import .urb Package...** — pick the package, review its contents and
+  validation report, choose the destination folder, then press Import.
+- **Inspect .urb Package...** — same report without creating any asset.
+
+Both entries are registered by the plugin's `Content/Python/init_unreal.py` at
+editor startup, so nothing has to be typed. The dialogs use the Windows common
+file dialog and a small review window; the bundled interpreter already ships
+with everything they need.
+
+> `.urb` is a package, not an Unreal asset format, so dragging it into the
+> Content Browser does nothing. Use the menu entries above.
+
+After importing, the result window lists every created clip with its verification
+error (`1.00e-06 cm` means the engine reproduces the package exactly). Clips that
+were skipped because they already exist are reported as *Skipped*, not as a
+failure.
+
+### Import from Python
+
+The same work is available from the editor's Python console (*Window > Developer
+Tools > Output Log*, switch the input mode to **Python**):
 
 ```python
 import urb_importer
@@ -145,6 +166,10 @@ urb_importer.import_package(
 The importer unpacks the package, imports the FBX as a skeletal mesh, creates one
 `AnimSequence` per `.urbanim` clip on that skeleton, and sets up root motion when
 the clip carries it. It returns a summary dict with the created asset paths.
+
+`urb_tool.run_import(path, destination, replace=True, verify=True)` wraps the
+same call and returns `(ok, message)` including verification, which is what the
+menu uses.
 
 For unattended runs (CI, asset cooking) use the script commandlet — this is how
 the plugin is verified here:
@@ -250,6 +275,8 @@ UniversalRigBridge/
 unreal/UniversalRigBridgeImporter/
   Content/Python/urb_importer.py   reads .urb, imports FBX + AnimSequences
   Content/Python/urb_verify.py     compares an import against its package
+  Content/Python/urb_tool.py       Tools menu, file dialog, review window
+  Content/Python/init_unreal.py    registers the menu at editor startup
 ```
 
 Analysis produces plain Python dictionaries; the UI caches them in scene
