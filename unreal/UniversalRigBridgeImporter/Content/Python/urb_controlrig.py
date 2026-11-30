@@ -308,6 +308,59 @@ def _head(hierarchy, key):
     return [float(translation.x), float(translation.y), float(translation.z)]
 
 
+def _quat_multiply(left, right):
+    ax, ay, az, aw = left
+    bx, by, bz, bw = right
+    return (
+        aw * bx + ax * bw + ay * bz - az * by,
+        aw * by - ax * bz + ay * bw + az * bx,
+        aw * bz + ax * by - ay * bx + az * bw,
+        aw * bw - ax * bx - ay * by - az * bz,
+    )
+
+
+def _quat_conjugate(quaternion):
+    return (-quaternion[0], -quaternion[1], -quaternion[2], quaternion[3])
+
+
+def _quat_between(source, target):
+    """Shortest rotation taking ``source`` onto ``target`` (x, y, z, w)."""
+    a = _unit(source)
+    b = _unit(target)
+    dot = a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+    if dot > 0.999999:
+        return (0.0, 0.0, 0.0, 1.0)
+    if dot < -0.999999:
+        helper = [1.0, 0.0, 0.0] if abs(a[0]) < 0.9 else [0.0, 1.0, 0.0]
+        axis = _unit(
+            [
+                a[1] * helper[2] - a[2] * helper[1],
+                a[2] * helper[0] - a[0] * helper[2],
+                a[0] * helper[1] - a[1] * helper[0],
+            ]
+        )
+        return (axis[0], axis[1], axis[2], 0.0)
+    cross = [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+    quaternion = (cross[0], cross[1], cross[2], 1.0 + dot)
+    length = sum(component ** 2 for component in quaternion) ** 0.5 or 1.0
+    return tuple(component / length for component in quaternion)
+
+
+def _quat_transform(quaternion):
+    """Rotation-only ``unreal.Transform`` holding ``quaternion``."""
+    transform = unreal.Transform()
+    transform.translation = unreal.Vector(0.0, 0.0, 0.0)
+    transform.rotation = unreal.Quat(
+        quaternion[0], quaternion[1], quaternion[2], quaternion[3]
+    )
+    transform.scale3d = unreal.Vector(1.0, 1.0, 1.0)
+    return transform
+
+
 def _ik_specs(constraints, hierarchy, bone_keys, control_bones, parents):
     """Two-bone IK chains recorded by the Blender rig.
 
@@ -380,30 +433,62 @@ def _ik_specs(constraints, hierarchy, bone_keys, control_bones, parents):
                 pole = candidate
                 break
 
-        # Primary axis is the direction first -> second in first's own space;
-        # the secondary axis is the bend plane normal, also in first's space.
+        # Primary axis is the direction first -> second in first's own space.
+        # ``SecondaryAxis`` is the minor axis the solver aligns with the bend:
+        # Epic's solver rotates the bone so this axis points at the elbow, so
+        # it must be the bend direction itself, not the bend plane normal.
         head_first = _head(hierarchy, bone_keys[first])
         head_second = _head(hierarchy, bone_keys[second])
         head_effector = _head(hierarchy, bone_keys[effector])
         direction = [head_second[i] - head_first[i] for i in range(3)]
-        direction_next = [head_effector[i] - head_second[i] for i in range(3)]
-        bend = [
-            direction[1] * direction_next[2] - direction[2] * direction_next[1],
-            direction[2] * direction_next[0] - direction[0] * direction_next[2],
-            direction[0] * direction_next[1] - direction[1] * direction_next[0],
-        ]
+        if not any(direction):
+            continue
+        # World bend direction: from the middle of first->effector towards the
+        # elbow, with the along-bone part removed.
+        middle = [(head_first[i] + head_effector[i]) * 0.5 for i in range(3)]
+        bend = [head_second[i] - middle[i] for i in range(3)]
+        direction_unit = _unit(direction)
+        along = sum(bend[i] * direction_unit[i] for i in range(3))
+        bend = [bend[i] - along * direction_unit[i] for i in range(3)]
         if not any(bend):
             continue
+        unit_bend = _unit(bend)
         rotation = hierarchy.get_global_transform(bone_keys[first]).rotation
         quaternion = (float(rotation.x), float(rotation.y), float(rotation.z), float(rotation.w))
         primary = _unit(_quat_inverse_rotate(quaternion, direction))
-        secondary = _unit(_quat_inverse_rotate(quaternion, bend))
+        secondary = _unit(_quat_inverse_rotate(quaternion, unit_bend))
+
+        # The solver copies the first bone's rotation onto the second
+        # (``TransformB = TransformA``) and only swings it, so the second bone
+        # never gets its own rest roll back: the forearm and the calf come out
+        # twisted (6.0 and 2.0 degrees on the test rig).  Positions stay exact,
+        # so it only shows as a rolled-over limb.  Measure the constant
+        # rotation between what the solver produces at rest and the bone's rest
+        # orientation; it is re-applied, post-multiplied, after the solve.
+        second_rotation = hierarchy.get_global_transform(bone_keys[second]).rotation
+        second_quaternion = (
+            float(second_rotation.x),
+            float(second_rotation.y),
+            float(second_rotation.z),
+            float(second_rotation.w),
+        )
+        solved = _quat_multiply(
+            _quat_between(
+                direction, [head_effector[i] - head_second[i] for i in range(3)]
+            ),
+            quaternion,
+        )
+        roll = _quat_multiply(_quat_conjugate(solved), second_quaternion)
         # UE builds the bend plane from the chain root, the effector and the
-        # pole *point*.  The Blender pole control does not sit exactly in the
-        # rest bend plane, so feeding its position verbatim tilts the joint at
-        # rest.  Anchoring the point on the joint keeps the rest pose exact;
-        # the pole control's own delta then moves it like in Blender.
-        pole_point = list(head_second)
+        # pole *point*.  A point on the joint itself makes that plane
+        # degenerate, and the solver then picks an arbitrary one, so the rest
+        # pose comes out twisted.  Anchoring the point inside the real bend
+        # plane keeps the rest pose exact; the pole control's own delta then
+        # moves it like in Blender.
+        reach = (
+            sum((head_effector[i] - head_first[i]) ** 2 for i in range(3)) ** 0.5
+        ) or 1.0
+        pole_point = [head_second[i] + unit_bend[i] * reach * 0.5 for i in range(3)]
 
         specs.append(
             {
@@ -415,6 +500,7 @@ def _ik_specs(constraints, hierarchy, bone_keys, control_bones, parents):
                 "effector": effector,
                 "primary": primary,
                 "secondary": secondary,
+                "roll": roll,
             }
         )
     return specs
@@ -438,6 +524,9 @@ def _bind_bones(graph_controller, hierarchy, bone_keys, created, parents, subtar
         "multiply": unreal.load_object(None, "/Script/ControlRig.RigUnit_MultiplyTransform"),
         "set": unreal.load_object(None, "/Script/ControlRig.RigUnit_SetBoneTransform"),
         "ik": unreal.load_object(None, "/Script/ControlRig.RigUnit_TwoBoneIKSimplePerItem"),
+        "offset": unreal.load_object(
+            None, "/Script/ControlRig.RigUnit_OffsetTransformForItem"
+        ),
     }
     if any(struct is None for struct in structs.values()):
         _log("Control Rig execution units are unavailable; controls left unbound", warning=True)
@@ -575,7 +664,12 @@ def _bind_bones(graph_controller, hierarchy, bone_keys, created, parents, subtar
                     "SecondaryAxis": (
                         f"(X={secondary[0]:.6f},Y={secondary[1]:.6f},Z={secondary[2]:.6f})"
                     ),
-                    "SecondaryAxisWeight": "1.000000",
+                    # The solver uses one secondary axis for both bones, but
+                    # their local frames differ, so applying it twist-warped
+                    # the chain.  The roll is restored explicitly below, and
+                    # the pole still steers the bend plane through
+                    # ``PoleVector``, so the secondary pass stays off.
+                    "SecondaryAxisWeight": "0.000000",
                     "Weight": "1.000000",
                     "bEnableStretch": "False",
                     "bPropagateToChildren": "True",
@@ -586,6 +680,27 @@ def _bind_bones(graph_controller, hierarchy, bone_keys, created, parents, subtar
             )
             links.append((f"{effector_node}.Result", f"{ik_node}.Effector"))
             exec_order.append(ik_node)
+
+            # Put the second bone's own roll back.  The solver starts that bone
+            # from the first bone's rotation and never restores it, so the
+            # forearm and the calf stay twisted by a small constant angle
+            # (6.0 and 2.0 degrees on the test rig).  Positions and pointing
+            # stay exact either way; this removes the "rolled over" look.
+            if spec.get("roll") is not None:
+                restore = unique_name(f"URB_IKRoll_{suffix}")
+                stage(
+                    structs["offset"],
+                    restore,
+                    {
+                        "Item": f"(Type=Bone,Name={spec['second']})",
+                        "OffsetTransform": _quat_transform(spec["roll"]).export_text(),
+                        "Weight": "1.000000",
+                        "bPropagateToChildren": "False",
+                    },
+                    -50.0,
+                    row * 260.0 + 150.0,
+                )
+                exec_order.append(restore)
 
             if spec["pole"] and spec["pole"] in created:
                 pole_suffix = unique_name(sanitise_name(spec["pole"]))

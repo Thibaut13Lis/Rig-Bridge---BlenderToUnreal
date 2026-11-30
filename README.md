@@ -276,6 +276,12 @@ Blender.
   scale is preserved.
 - **Limbs** recorded as two-bone IK keep solving as IK: a hand or foot control
   moves the whole chain. The pole control steers the bend plane.
+- **Limb roll is restored after the solve.** Unreal's two-bone solver starts the
+  second bone from the first bone's rotation and never gives it its own rest
+  roll back, so the forearm and the calf come out twisted (6° and 2° on the test
+  rig) even though positions are exact. The generator measures that constant
+  offset and re-applies it with an `OffsetTransform`, post-multiplied and without
+  propagating to children, so the hinge axis matches the rest pose in every pose.
 - **Several rigs in one package** each get their own Control Rig, one per
   skeletal mesh.
 
