@@ -212,6 +212,48 @@ def resolve_control(bone, parents, control_bones, resolved, cache):
     return cache[bone]
 
 
+def _control_parents(parents, control_bones, ik_controls):
+    """Control that should carry each control, walking through relay bones.
+
+    Blender lets a control sit under any bone, but a bone that a constraint
+    drives is only a relay and gets no control of its own.  Dropping those
+    would detach whole branches from their chain -- the fingers hang off the
+    hand relay, so they would stop following the hand.  Each control is
+    therefore re-attached to the nearest ancestor that really owns the
+    motion; an IK chain hands its descendants over to the IK control.
+    """
+    mapping = {}
+    for name in control_bones:
+        ancestor = parents.get(name) or ""
+        seen = {name}
+        found = ""
+        while ancestor and ancestor not in seen:
+            seen.add(ancestor)
+            if ancestor in ik_controls:
+                found = ik_controls[ancestor]
+                break
+            if ancestor in control_bones:
+                found = ancestor
+                break
+            ancestor = parents.get(ancestor) or ""
+        mapping[name] = found if found != name else ""
+
+    # A relay chain can close on itself; drop such an edge rather than nest a
+    # control inside its own descendant.
+    for name in mapping:
+        seen = set()
+        current = mapping.get(name)
+        while current:
+            if current == name:
+                mapping[name] = ""
+                break
+            if current in seen:
+                break
+            seen.add(current)
+            current = mapping.get(current)
+    return mapping
+
+
 def _make_control(controller, hierarchy, name, parent_key, offset, visible=True):
     settings = unreal.RigControlSettings()
     settings.set_editor_property("animation_type", unreal.RigControlAnimationType.ANIMATION_CONTROL)
@@ -244,7 +286,7 @@ def _create_controls(controller, hierarchy, control_bones, parents, rest, driven
         remaining = []
         for name in pending:
             parent_name = parents.get(name) or ""
-            parent_is_control = parent_name in control_bones
+            parent_is_control = parent_name and parent_name in control_bones
             if parent_is_control and parent_name not in created:
                 remaining.append(name)
                 continue
@@ -493,6 +535,7 @@ def _ik_specs(constraints, hierarchy, bone_keys, control_bones, parents):
         specs.append(
             {
                 "control": effector_control,
+                "chain_owner": constraint_owner,
                 "pole": pole,
                 "pole_point": pole_point,
                 "first": first,
@@ -936,12 +979,24 @@ def generate(
         _log("Control Rig has no bones; generation stopped", warning=True)
         return rig
 
+    # IK chains are needed before the controls: a relay that an IK chain owns
+    # hands its descendants over to the IK control, which is how the fingers
+    # stay attached to the hand.
+    ik_specs = []
+    try:
+        ik_specs = _ik_specs(constraints, hierarchy, bone_keys, control_bones, parents)
+    except Exception as error:  # noqa: BLE001
+        _log(f"IK detection failed: {error}", warning=True)
+
+    ik_controls = {spec["chain_owner"]: spec["control"] for spec in ik_specs if spec.get("chain_owner")}
+    control_parents = _control_parents(parents, control_bones, ik_controls)
+
     try:
         created = _create_controls(
             hierarchy_controller,
             hierarchy,
             control_bones,
-            parents,
+            control_parents,
             rest,
         )
     except Exception as error:  # noqa: BLE001
@@ -959,11 +1014,6 @@ def generate(
 
     bound = 0
     if created:
-        ik_specs = []
-        try:
-            ik_specs = _ik_specs(constraints, hierarchy, bone_keys, control_bones, parents)
-        except Exception as error:  # noqa: BLE001
-            _log(f"IK detection failed: {error}", warning=True)
         try:
             bound = _bind_bones(
                 graph_controller,

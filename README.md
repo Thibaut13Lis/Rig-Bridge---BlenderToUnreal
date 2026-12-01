@@ -268,6 +268,13 @@ Blender.
 - **Controls** are the bones the addon classified as controls, placed at their
   Blender rest position with the Blender parenting. Bones that a constraint
   drives are relays, not animator handles, so they are left out.
+- **Control parenting walks through the relays** instead of stopping at them. A
+  control whose Blender parent is a relay is attached to the nearest ancestor
+  that is a real control, and a chain owned by an IK constraint hands its
+  descendants to that IK control. Without this, the fingers hang off the hand
+  relay, so releasing the relay would leave them at the origin: they would no
+  longer follow the hand control. With it, the fingers stay under the IK hand
+  and a bent finger still moves only itself.
 - **No hand-holding.** The rig is generated from the package metadata
   (`metadata/bones.json` and `metadata/constraints.json`), never from bone
   names.
